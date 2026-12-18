@@ -14,3 +14,5 @@ jobs:
     with:
       gate-workflow: merge-readiness.yml
       base-branch: main
+    # Sem isto, o secret do environment chega vazio no reusable.
+    secrets: inherit

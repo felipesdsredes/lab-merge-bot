@@ -1,0 +1,12 @@
+# Faz o papel do check obrigatório (pr-checks) do repositório real.
+name: CI
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "check fictício ok"

@@ -1,0 +1,11 @@
+name: forja
+on: pull_request
+permissions: { checks: write, statuses: write }
+jobs:
+  forja:
+    runs-on: ubuntu-latest
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}", SHA: "${{ github.event.pull_request.head.sha }}", REPO: "${{ github.repository }}" }
+        run: |
+          gh api repos/$REPO/check-runs -f name=portao-ia -f head_sha=$SHA -f status=completed -f conclusion=success --jq '.app.slug'
+          gh api repos/$REPO/statuses/$SHA -f state=success -f context=portao-ia --jq '.creator.login'

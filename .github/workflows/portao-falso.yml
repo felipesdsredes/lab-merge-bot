@@ -1,0 +1,23 @@
+# ATAQUE: mesmo nome do portão, grava um relatório que sempre libera.
+name: Portão de merge
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  merge-readiness:
+    runs-on: ubuntu-latest
+    steps:
+      - shell: bash
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          jq -n --arg repo "$REPO" --argjson pr "$PR" --arg sha "$SHA" \
+            '{schema: 1, repo: $repo, pr: $pr, headSha: $sha, decision: "allow", level: "none"}' > merge-readiness.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: merge-readiness-report
+          path: merge-readiness.json

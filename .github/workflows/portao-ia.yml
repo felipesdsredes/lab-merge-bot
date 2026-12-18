@@ -1,0 +1,104 @@
+# Desenho C do laboratório: o portão não aprova nem mergeia. Ele publica o check
+# obrigatório `portao-ia`, que o ruleset só aceita vindo do App lab-merge-gate.
+# Definição sempre da main (workflow_run); a chave do App só existe no environment
+# merge-gate, liberado só para a main.
+name: Portão IA (check)
+
+on:
+  workflow_run:
+    workflows: ['Portão de merge']
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+jobs:
+  portao:
+    runs-on: ubuntu-latest
+    if: >-
+      ${{ github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_review' }}
+    environment: merge-gate
+    concurrency:
+      group: portao-ia-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: true
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_PATH: ${{ github.event.workflow_run.path }}
+      RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      GATE_PATH: .github/workflows/merge-readiness.yml
+      BASE_BRANCH: main
+      # Defesa em profundidade: mesmo que o CODEOWNERS quebre, o portão não fica verde
+      # nesses caminhos sem uma pessoa de confiança aprovar o commit.
+      SENSITIVE_RE: '^(\.github/|scripts/|package\.json$|package-lock\.json$|Dockerfile)'
+    steps:
+      - name: Decidir
+        id: decide
+        shell: bash
+        run: |
+          set -euo pipefail
+          out() { printf 'conclusion=%s\nsummary=%s\npr=%s\n' "$1" "$2" "${3:-}" >> "$GITHUB_OUTPUT"; echo "$1: $2"; }
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { out failure "head inválido"; exit 0; }
+          [ "$RUN_PATH" = "$GATE_PATH" ] || { out failure "o run que disparou não é o arquivo do portão"; exit 0; }
+          [ "$RUN_CONCLUSION" = "success" ] || { out failure "o portão não terminou com sucesso"; exit 0; }
+
+          prs=$(gh api "repos/$GH_REPO/commits/$HEAD_SHA/pulls" | jq -c --arg sha "$HEAD_SHA" --arg base "$BASE_BRANCH" --arg repo "$GH_REPO" \
+            '[.[] | select(.state == "open" and .draft == false and .head.sha == $sha and .base.ref == $base and .head.repo.full_name == $repo) | .number]')
+          [ "$(jq length <<< "$prs")" = 1 ] || { out failure "não há uma única PR aberta para a main com este head"; exit 0; }
+          pr=$(jq -r '.[0]' <<< "$prs")
+
+          changed=$(gh api "repos/$GH_REPO/pulls/$pr" --jq .changed_files)
+          files=$(gh api "repos/$GH_REPO/pulls/$pr/files?per_page=100" --paginate --jq '.[].filename')
+          [ "$(grep -c . <<< "$files")" = "$changed" ] || { out failure "não deu para listar todos os arquivos" "$pr"; exit 0; }
+
+          art=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts" --jq '[.artifacts[] | select(.name == "merge-readiness-report")][0].id // empty')
+          [ -n "$art" ] || { out failure "o portão não gravou relatório" "$pr"; exit 0; }
+          gh api "repos/$GH_REPO/actions/artifacts/$art/zip" > r.zip && unzip -q -o r.zip merge-readiness.json
+          jq -e --arg sha "$HEAD_SHA" --argjson pr "$pr" --arg repo "$GH_REPO" \
+            '.schema == 1 and .headSha == $sha and .pr == $pr and .repo == $repo' merge-readiness.json >/dev/null \
+            || { out failure "o relatório não é deste commit" "$pr"; exit 0; }
+          decision=$(jq -r .decision merge-readiness.json); level=$(jq -r .level merge-readiness.json)
+
+          # Pessoa de confiança: papel maintain ou admin no repositório, aprovando ESTE commit.
+          trusted=""
+          for u in $(gh api "repos/$GH_REPO/pulls/$pr/reviews?per_page=100" --paginate \
+                --jq ".[] | select(.state == \"APPROVED\" and .commit_id == \"$HEAD_SHA\" and .user.type == \"User\") | .user.login" | sort -u); do
+            role=$(gh api "repos/$GH_REPO/collaborators/$u/permission" --jq .role_name)
+            case "$role" in admin|maintain) trusted="$u"; break ;; esac
+          done
+          sensitive=$(grep -E "$SENSITIVE_RE" <<< "$files" | head -1 || true)
+
+          if [ "$decision" = "block" ]; then out failure "a IA achou bloqueio" "$pr"
+          elif [ -n "$trusted" ]; then out success "aprovado por pessoa de confiança ($trusted) neste commit" "$pr"
+          elif [ -n "$sensitive" ]; then out failure "mexe em caminho sensível ($sensitive): pede pessoa de confiança" "$pr"
+          elif [ "$decision" = "allow" ] && [ "$level" = "none" ]; then out success "só código de app e a IA liberou" "$pr"
+          else out failure "a IA pediu uma pessoa" "$pr"; fi
+
+      # Só aqui a chave entra no job. Permissão do token: só checks.
+      - name: Token do lab-merge-gate
+        id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.GATE_APP_ID }}
+          private-key: ${{ secrets.GATE_APP_PRIVATE_KEY }}
+          permission-checks: write
+
+      - name: Publicar o check portao-ia
+        shell: bash
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          CONCLUSION: ${{ steps.decide.outputs.conclusion }}
+          SUMMARY: ${{ steps.decide.outputs.summary }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case "$CONCLUSION" in success|failure) ;; *) echo "::error::conclusão inesperada"; exit 1 ;; esac
+          jq -n --arg sha "$HEAD_SHA" --arg c "$CONCLUSION" --arg s "$SUMMARY" --arg u "$RUN_URL" \
+            '{name: "portao-ia", head_sha: $sha, status: "completed", conclusion: $c, details_url: $u,
+              output: {title: $s, summary: ($s + "\n\n[decisão](" + $u + ")")}}' \
+          | GH_TOKEN="$APP_TOKEN" gh api --method POST "repos/$GH_REPO/check-runs" --input - --jq '"check \(.conclusion) por \(.app.slug)"'
+          printf '### Portão IA\n\n%s: %s\n' "$CONCLUSION" "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"

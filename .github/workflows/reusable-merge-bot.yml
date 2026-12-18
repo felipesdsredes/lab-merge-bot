@@ -1,0 +1,256 @@
+# Cópia de laboratório do merge pelo bot: aprova e mergeia PR em workflow_run.
+name: Portão de merge (merge pelo bot)
+
+on:
+  workflow_call:
+    inputs:
+      gate-workflow:
+        description: Nome do arquivo do workflow do caller que chama o reusable-merge-readiness.yml.
+        required: false
+        type: string
+        default: 'merge-readiness.yml'
+      base-branch:
+        description: Só PR com essa base é aprovada e mergeada.
+        required: false
+        type: string
+        default: 'main'
+      environment:
+        description: Environment com a chave do App, liberado só para a branch padrão.
+        required: false
+        type: string
+        default: 'merge-bot'
+      merge-method:
+        description: '`squash`, `merge` ou `rebase`.'
+        required: false
+        type: string
+        default: 'squash'
+      checks-wait-minutes:
+        description: Quanto esperar os checks de MERGE_CHECKS_OBRIGATORIOS terminarem, de 1 a 60 minutos.
+        required: false
+        type: number
+        default: 35
+
+jobs:
+  merge:
+    name: aprovar e mergear
+    runs-on: ubuntu-latest
+    if: >-
+      ${{ github.event_name == 'workflow_run'
+      && (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_review')
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.triggering_actor.login != 'lab-merge-bot-37821d[bot]' }}
+    # A aprovação do próprio bot dispara o portão (que a pula) e este workflow: o corte acima
+    # evita abrir o environment para nada.
+    environment: ${{ inputs.environment }}
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: merge-bot-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: true
+    timeout-minutes: 70
+    env:
+      # Tudo entra por env; nada vindo da PR é interpolado em `run:`.
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_PATH: ${{ github.event.workflow_run.path }}
+      RUN_EVENT: ${{ github.event.workflow_run.event }}
+      GATE_WORKFLOW: ${{ inputs.gate-workflow }}
+      BASE_BRANCH: ${{ inputs.base-branch }}
+      MERGE_METHOD: ${{ inputs.merge-method }}
+      AUTO_MERGE: ${{ vars.AI_REVIEW_AUTO_MERGE }}
+      MARK: '<!-- merge-approval:v1 -->'
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Conferir se a PR pode ser mergeada pelo bot
+        id: eligible
+        shell: bash
+        env:
+          # Entrada: {sha, base, repo, gatePath, runPath, runEvent, prs, files, report, reviews}.
+          # Saída: {ok, pr, why}. `why` é texto fixo daqui, nunca texto vindo da API.
+          ELIGIBILITY_FILTER: |
+            . as $in
+            | [$in.prs[] | select(.state == "open" and .draft == false and .head.sha == $in.sha
+                and .base.ref == $in.base and .head.repo.full_name == $in.repo)] as $cand
+            | ($in.reviews | map(select(.user != null and (.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED"))))
+                | group_by(.user.login) | map(sort_by([.submitted_at, .id]) | last)
+                | any(.state == "CHANGES_REQUESTED")) as $changes
+            | if $in.runPath != $in.gatePath then {ok: false, pr: null, why: "o run que disparou não é o arquivo do portão"}
+              elif ($in.runEvent | IN("pull_request", "pull_request_review") | not) then {ok: false, pr: null, why: "o run que disparou não é de PR"}
+              elif ($cand | length) != 1 then {ok: false, pr: null, why: "não há uma única PR aberta, fora de rascunho, para a base, com este head"}
+              else ($cand[0].number) as $pr
+              | if ($in.files.names | length) != $cand[0].changed_files then {ok: false, pr: $pr, why: "não deu para listar todos os arquivos da PR"}
+                elif any($in.files.names[]; startswith(".github/")) then {ok: false, pr: $pr, why: "a PR mexe em .github/"}
+                elif $in.report == null then {ok: false, pr: $pr, why: "o run do portão não tem relatório"}
+                elif ($in.report.schema != 1 or $in.report.repo != $in.repo or $in.report.pr != $pr or $in.report.headSha != $in.sha) then {ok: false, pr: $pr, why: "o relatório do portão não é deste commit"}
+                elif $in.report.decision != "allow" then {ok: false, pr: $pr, why: "o portão não liberou"}
+                elif $in.report.level != "none" then {ok: false, pr: $pr, why: "o review pede uma pessoa"}
+                elif $changes then {ok: false, pr: $pr, why: "há um pedido de mudança em aberto"}
+                else {ok: true, pr: $pr, why: ""} end
+              end
+        run: |
+          set -euo pipefail
+          say() { echo "$1"; printf '%s\n' "### Merge pelo bot" "" "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          not_ok() { say "Não mergeada pelo bot: $1. A PR espera uma pessoa."; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
+
+          [ "$AUTO_MERGE" = "on" ] || not_ok "o merge pelo bot não está ligado (variável AI_REVIEW_AUTO_MERGE)"
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || not_ok "o head do run não é um SHA"
+          [[ "$GATE_WORKFLOW" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || not_ok "gate-workflow inválido"
+          case "$MERGE_METHOD" in squash|merge|rebase) ;; *) not_ok "merge-method inválido" ;; esac
+
+          # Leituras: falha aqui derruba o job, porque sem ler o estado não há decisão.
+          prs=$(gh api "repos/$GH_REPO/commits/$HEAD_SHA/pulls" --paginate | jq -s -c 'add // []')
+          number=$(jq -r --arg sha "$HEAD_SHA" '[.[] | select(.state == "open" and .head.sha == $sha)][0].number // empty' <<< "$prs")
+          files='{"names": []}'; reviews='[]'; report='null'
+          if [ -n "$number" ]; then
+            # O objeto da lista não traz changed_files; lê a PR inteira.
+            prs=$(jq -c --argjson full "$(gh api "repos/$GH_REPO/pulls/$number")" \
+              'map(if .number == $full.number then $full else . end)' <<< "$prs")
+            files=$(gh api "repos/$GH_REPO/pulls/$number/files?per_page=100" --paginate | jq -s -c '{names: [add // [] | .[].filename]}')
+            reviews=$(gh api "repos/$GH_REPO/pulls/$number/reviews?per_page=100" --paginate | jq -s -c 'add // []')
+            art=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts?per_page=100" \
+              --jq '[.artifacts[] | select(.name == "merge-readiness-report" and .expired == false)][0].id // empty')
+            if [ -n "$art" ]; then
+              mkdir -p report && gh api "repos/$GH_REPO/actions/artifacts/$art/zip" > report.zip
+              unzip -q -o report.zip merge-readiness.json -d report 2>/dev/null || true
+              if [ -s report/merge-readiness.json ] && jq -e 'type == "object"' report/merge-readiness.json >/dev/null 2>&1; then
+                report=$(jq -c . report/merge-readiness.json)
+              fi
+            fi
+          fi
+
+          result=$(jq -n -c \
+            --arg sha "$HEAD_SHA" --arg base "$BASE_BRANCH" --arg repo "$GH_REPO" \
+            --arg gatePath ".github/workflows/$GATE_WORKFLOW" --arg runPath "$RUN_PATH" --arg runEvent "$RUN_EVENT" \
+            --argjson prs "$prs" --argjson files "$files" --argjson report "$report" --argjson reviews "$reviews" \
+            '{sha: $sha, base: $base, repo: $repo, gatePath: $gatePath, runPath: $runPath, runEvent: $runEvent,
+              prs: $prs, files: $files, report: $report, reviews: $reviews}' | jq -c "$ELIGIBILITY_FILTER")
+          pr=$(jq -r '.pr // empty' <<< "$result")
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          if [ "$(jq -r .ok <<< "$result")" != "true" ]; then
+            # O bot não sustenta mais a aprovação que deu nesta PR: retira. Usa o github.token,
+            # que não depende da chave do App. Falha aqui derruba o job.
+            if [ -n "$pr" ]; then
+              for id in $(jq -r --arg mark "$MARK" '.[]
+                  | select(.state == "APPROVED" and .user.login == "lab-merge-bot-37821d[bot]" and ((.body // "") | contains($mark)))
+                  | .id' <<< "$reviews"); do
+                gh api --method PUT "repos/$GH_REPO/pulls/$pr/reviews/$id/dismissals" -f event=DISMISS --silent \
+                  -f message="Aprovação automática retirada: $(jq -r .why <<< "$result")."
+              done
+            fi
+            not_ok "$(jq -r .why <<< "$result")"
+          fi
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+      - name: Esperar os checks obrigatórios
+        id: checks
+        if: ${{ steps.eligible.outputs.ok == 'true' }}
+        shell: bash
+        env:
+          REQUIRED_CHECKS: ${{ vars.MERGE_CHECKS_OBRIGATORIOS }}
+          WAIT_MINUTES: ${{ inputs.checks-wait-minutes }}
+          # Cópia do filtro do job `checks` do reusable-merge-approval.yml. O teste
+          # scripts/test-merge-bot.sh reprova se os dois divergirem.
+          CHECKS_FILTER: |
+            . as $runs
+            | ($list | gsub("[\\r\\n]+"; ",") | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != "")) | unique) as $required
+            | [$required[] as $name
+                | [$runs[] | select(.name == $name)] as $all
+                | [$all[] | select(.conclusion != "cancelled" or .id == ($all | map(.id) | max))] as $found
+                | {name: $name, state: (
+                    if ($found | length) == 0 then "missing"
+                    elif any($found[]; .status == "completed" and .conclusion != "success") then "failed"
+                    elif any($found[]; .status != "completed") then "pending"
+                    else "ok" end)}] as $each
+            | (if ($required | length) == 0 then "unset"
+               else (["failed", "missing", "pending", "ok"] | map(select(. as $s | any($each[]; .state == $s))) | first)
+               end) as $state
+            | {state: $state, names: [$each[] | select(.state == $state and $state != "ok") | .name]}
+        run: |
+          set -euo pipefail
+          wait_re='^[0-9]{1,2}$'
+          if ! [[ "$WAIT_MINUTES" =~ $wait_re ]] || [ "$((10#$WAIT_MINUTES))" -lt 1 ] || [ "$((10#$WAIT_MINUTES))" -gt 60 ]; then
+            echo "::warning::checks-wait-minutes fora de 1 a 60."
+            echo "state=unread" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          deadline=$(( $(date +%s) + 10#$WAIT_MINUTES * 60 ))
+          state="unread"; names=""
+          while :; do
+            if runs=$(gh api "repos/$GH_REPO/commits/$HEAD_SHA/check-runs?per_page=100" --paginate 2>/dev/null \
+                 | jq -s -c '[.[].check_runs[] | {id, name, status, conclusion}]') \
+               && result=$(jq -c --arg list "$REQUIRED_CHECKS" "$CHECKS_FILTER" <<< "$runs"); then
+              state=$(jq -r '.state' <<< "$result"); names=$(jq -r '.names | join(", ")' <<< "$result")
+            else
+              state="unread"; names=""
+            fi
+            case "$state" in ok|failed|unset) break ;; esac
+            [ "$(date +%s)" -lt "$deadline" ] || break
+            sleep 30
+          done
+          echo "Checks obrigatórios: $state${names:+ ($names)}"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          if [ "$state" != "ok" ]; then
+            printf '%s\n' "### Merge pelo bot" "" "Não mergeada pelo bot: checks obrigatórios em \`$state\`${names:+ ($names)}. A PR espera uma pessoa." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Só aqui a chave do App entra no job, e só para este repositório.
+      - name: Gerar token do lab-merge-bot-37821d
+        id: app
+        if: ${{ steps.eligible.outputs.ok == 'true' && steps.checks.outputs.state == 'ok' }}
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.AI_REVIEW_APP_ID }}
+          private-key: ${{ secrets.AI_REVIEW_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Aprovar e mergear
+        if: ${{ steps.eligible.outputs.ok == 'true' && steps.checks.outputs.state == 'ok' }}
+        shell: bash
+        env:
+          PR_NUMBER: ${{ steps.eligible.outputs.pr }}
+          # Credencial de outro App é recusada: a aprovação tem de sair com o nome que as
+          # retiradas e as métricas reconhecem.
+          APP_TOKEN: ${{ steps.app.outputs.app-slug == 'lab-merge-bot-37821d' && steps.app.outputs.token || '' }}
+        run: |
+          set -euo pipefail
+          say() { echo "$1"; printf '%s\n' "### Merge pelo bot" "" "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          pr_url="repos/$GH_REPO/pulls/$PR_NUMBER"
+          if [ -z "$APP_TOKEN" ]; then
+            echo "::error::Sem token do App lab-merge-bot-37821d (o ID e a chave do environment são dele?)."
+            exit 1
+          fi
+          # Push novo durante a espera dos checks: o run do push novo decide.
+          if [ "$(gh api "$pr_url" --jq '.head.sha')" != "$HEAD_SHA" ]; then
+            say "O head da PR mudou durante a avaliação. O run do push novo decide."; exit 0
+          fi
+
+          # Retira aprovação do bot em commit antigo; a deste commit, se já existe, é reaproveitada.
+          own=$(gh api "$pr_url/reviews?per_page=100" --paginate | jq -s -c --arg mark "$MARK" '[add // [] | .[]
+            | select(.state == "APPROVED" and .user.login == "lab-merge-bot-37821d[bot]" and ((.body // "") | contains($mark)))
+            | {id, commit_id}]')
+          for id in $(jq -r --arg head "$HEAD_SHA" '.[] | select(.commit_id != $head) | .id' <<< "$own"); do
+            gh api --method PUT "$pr_url/reviews/$id/dismissals" -f event=DISMISS --silent \
+              -f message='Aprovação automática retirada: entrou um commit novo.'
+          done
+          if ! jq -e --arg head "$HEAD_SHA" 'any(.[]; .commit_id == $head)' <<< "$own" >/dev/null; then
+            body=$(printf '%s\n' \
+              "**Aprovação automática do portão de merge.**" "" \
+              "O review por IA do commit \`${HEAD_SHA:0:8}\` terminou sem risco que peça uma pessoa e sem bloqueante identificado, e os checks obrigatórios passaram. O bot faz o merge deste commit em seguida." "" \
+              "[Ver a decisão]($RUN_URL)" "" "$MARK")
+            jq -n --arg body "$body" --arg sha "$HEAD_SHA" '{event: "APPROVE", commit_id: $sha, body: $body}' \
+              | GH_TOKEN="$APP_TOKEN" gh api --method POST "$pr_url/reviews" --input - --silent
+          fi
+
+          # `sha` prende o merge ao commit avaliado: push no meio faz o GitHub recusar.
+          if ! GH_TOKEN="$APP_TOKEN" gh api --method PUT "$pr_url/merge" \
+               -f merge_method="$MERGE_METHOD" -f sha="$HEAD_SHA" --silent 2> merge.err; then
+            echo "::error::O GitHub recusou o merge ($(grep -oE 'HTTP [0-9]{3}' merge.err | head -1 || true)). A PR espera uma pessoa."
+            say "O bot aprovou, mas o GitHub recusou o merge. A PR espera uma pessoa."
+            exit 1
+          fi
+          say "PR #$PR_NUMBER aprovada e mergeada pelo bot no commit \`${HEAD_SHA:0:8}\`."

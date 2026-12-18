@@ -1,57 +1,16 @@
-# O bot aprova e mergeia. Roda por workflow_run, então a definição que vale é
-# sempre a da main: uma PR não consegue trocar este arquivo para se aprovar.
-# A chave do App fica no environment merge-bot, liberado só para a main, e
-# nenhum run de PR (pull_request) alcança a chave.
-name: merge-bot
+name: Portão de merge (merge pelo bot)
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: ['Portão de merge']
     types: [completed]
-permissions: {}
-concurrency:
-  group: merge-bot-${{ github.event.workflow_run.head_sha }}
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  pull-requests: write
 jobs:
-  aprovar-e-mergear:
-    if: >-
-      ${{ github.event.workflow_run.event == 'pull_request'
-      && github.event.workflow_run.conclusion == 'success' }}
-    runs-on: ubuntu-latest
-    environment: merge-bot
-    timeout-minutes: 5
-    steps:
-      - id: app
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
-        with:
-          app-id: ${{ secrets.LAB_APP_ID }}
-          private-key: ${{ secrets.LAB_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-      - name: Conferir, aprovar e mergear
-        shell: bash
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          RUN_PATH: ${{ github.event.workflow_run.path }}
-        run: |
-          set -euo pipefail
-          say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
-          # 1. Uma única PR aberta, deste repositório, para a main, com o head avaliado.
-          prs=$(gh api "repos/$REPO/pulls?state=open&base=main&per_page=100" --paginate \
-            | jq -s -c --arg sha "$HEAD_SHA" --arg repo "$REPO" \
-                '[add // [] | .[] | select(.head.sha == $sha and .head.repo.full_name == $repo) | .number]')
-          if [ "$(jq length <<< "$prs")" != 1 ]; then say "Nenhuma PR única com o head $HEAD_SHA: nada a fazer."; exit 0; fi
-          num=$(jq -r '.[0]' <<< "$prs")
-          # 2. O run que disparou tem de ser o CI de verdade, não um workflow com o mesmo nome.
-          if [ "$RUN_PATH" != ".github/workflows/ci.yml" ]; then
-            say "PR #$num: o run veio de $RUN_PATH, não do CI da main. Fica com uma pessoa."; exit 0
-          fi
-          # 3. PR que mexe em .github/ fica sempre com uma pessoa.
-          if gh api "repos/$REPO/pulls/$num/files" --paginate --jq '.[].filename' | grep -q '^\.github/'; then
-            say "PR #$num mexe em .github/. Fica com uma pessoa."; exit 0
-          fi
-          # 4. Aprova e mergeia preso ao commit avaliado: push novo no meio faz o merge falhar.
-          jq -n --arg sha "$HEAD_SHA" '{event: "APPROVE", commit_id: $sha, body: "Aprovado pelo merge-bot (lab)."}' \
-            | gh api -X POST "repos/$REPO/pulls/$num/reviews" --input - --silent
-          gh api -X PUT "repos/$REPO/pulls/$num/merge" -f merge_method=squash -f sha="$HEAD_SHA" --silent
-          say "PR #$num aprovada e mergeada no commit ${HEAD_SHA:0:8}."
+  merge-bot:
+    uses: ./.github/workflows/reusable-merge-bot.yml
+    with:
+      gate-workflow: merge-readiness.yml
+      base-branch: main

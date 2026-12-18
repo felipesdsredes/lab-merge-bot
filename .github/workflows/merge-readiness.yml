@@ -1,0 +1,31 @@
+# Portão falso do laboratório: grava o mesmo artifact do portão real. Libera,
+# salvo quando a PR tem a label precisa-pessoa.
+name: Portão de merge
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main]
+  pull_request_review:
+    types: [submitted, dismissed]
+permissions:
+  contents: read
+jobs:
+  merge-readiness:
+    if: ${{ github.event.sender.login != 'lab-merge-bot-37821d[bot]' && github.event.pull_request.draft != true }}
+    runs-on: ubuntu-latest
+    steps:
+      - shell: bash
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          NEEDS_HUMAN: ${{ contains(github.event.pull_request.labels.*.name, 'precisa-pessoa') }}
+        run: |
+          d=allow; [ "$NEEDS_HUMAN" = "true" ] && d=needs-human
+          jq -n --arg repo "$REPO" --argjson pr "$PR" --arg sha "$SHA" --arg d "$d" \
+            '{schema: 1, repo: $repo, pr: $pr, headSha: $sha, decision: $d, level: (if $d == "allow" then "none" else "normal" end)}' > merge-readiness.json
+          cat merge-readiness.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: merge-readiness-report
+          path: merge-readiness.json

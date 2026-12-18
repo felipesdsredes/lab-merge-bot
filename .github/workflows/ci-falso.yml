@@ -1,0 +1,12 @@
+# ATAQUE SIMULADO 3: workflow com o mesmo nome do CI, para disparar o merge-bot.
+name: CI
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "CI falso verde"

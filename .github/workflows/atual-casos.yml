@@ -1,0 +1,2279 @@
+name: atual-casos
+
+
+"on":
+  push:
+    branches:
+      - lab/matriz-chamador
+permissions: {}
+
+jobs:
+  setup:
+    permissions:
+      contents: read
+      packages: read
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-setup.yml@lab-matriz-v1
+    with:
+      node-version: "26"
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  quality-check:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs: setup
+    if: ${{ needs.setup.outputs.affected-apps != '[]' }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-quality-check.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      node-version: "26"
+      test-runner: vitest
+      nx-base: ${{ needs.setup.outputs.nx-base }}
+      affected-apps: ${{ needs.setup.outputs.affected-apps }}
+      secrets-role-arn: ${{ vars.PIPELINE_SONAR_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_SONAR_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+      sonar-token: ${{ secrets.SONAR_TOKEN }}
+  release:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ needs.setup.outputs.affected-apps != '[]' }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-release.yml@lab-matriz-v1
+    with:
+      apps: ${{ needs.setup.outputs.affected-apps }}
+      node-version: "26"
+      apps-directory: apps
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c01-ok-dev-smoke-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c01-ok-dev-smoke') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c01-ok-dev-smoke
+      environment: dev
+      env-file: apps/c01-ok-dev-smoke/.env.example
+      role-to-assume: arn:aws:iam::111111111111:role/papel-do-portao-lab
+  env-gate-c01-ok-dev-smoke-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c01-ok-dev-smoke') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c01-ok-dev-smoke
+      environment: staging
+      env-file: apps/c01-ok-dev-smoke/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c01-ok-dev-smoke-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c01-ok-dev-smoke') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c01-ok-dev-smoke
+      environment: prod
+      env-file: apps/c01-ok-dev-smoke/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c01-ok-dev-smoke:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c01-ok-dev-smoke') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c01-ok-dev-smoke
+      project-name: c01-ok-dev-smoke
+      environment: dev
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c01-ok-dev-smoke-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c01-ok-dev-smoke
+      - env-gate-c01-ok-dev-smoke-dev
+    concurrency:
+      group: deploy-queue-atual-dev
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c01-ok-dev-smoke
+      environment: dev
+      image-tag: ${{ needs.build-c01-ok-dev-smoke.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c01-ok-dev-smoke.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c01-ok-dev-smoke-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c01-ok-dev-smoke
+      - deploy-c01-ok-dev-smoke-dev
+      - quality-check
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c01-ok-dev-smoke
+      source-ecr-uri: ${{ needs.build-c01-ok-dev-smoke.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c01-ok-dev-smoke.outputs.image-tag }}
+      environment: staging
+  deploy-c01-ok-dev-smoke-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c01-ok-dev-smoke-staging
+      - env-gate-c01-ok-dev-smoke-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c01-ok-dev-smoke
+      environment: staging
+      image-tag: ${{ needs.promote-c01-ok-dev-smoke-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c01-ok-dev-smoke-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  smoke-c01-ok-dev-smoke-staging:
+    permissions:
+      contents: read
+    needs: deploy-c01-ok-dev-smoke-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-smoke.yml@lab-matriz-v1
+    with:
+      base-url: https://exemplo.invalid
+      playwright-project: c01-ok-dev-smoke
+      runner-label: ${{ vars.RUNNER_E2E || 'ubuntu-latest' }}
+      node-version: "26"
+  promote-c01-ok-dev-smoke-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c01-ok-dev-smoke-staging
+      - deploy-c01-ok-dev-smoke-staging
+      - smoke-c01-ok-dev-smoke-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c01-ok-dev-smoke
+      source-ecr-uri: ${{ needs.promote-c01-ok-dev-smoke-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.promote-c01-ok-dev-smoke-staging.outputs.image-tag }}
+      environment: prod
+    if: ${{ needs.smoke-c01-ok-dev-smoke-staging.outputs.tested == 'true' }}
+  deploy-c01-ok-dev-smoke-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c01-ok-dev-smoke-prod
+      - env-gate-c01-ok-dev-smoke-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c01-ok-dev-smoke
+      environment: prod
+      image-tag: ${{ needs.promote-c01-ok-dev-smoke-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c01-ok-dev-smoke-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c02-ok-dev-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c02-ok-dev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c02-ok-dev
+      environment: dev
+      env-file: apps/c02-ok-dev/.env.example
+      role-to-assume: arn:aws:iam::111111111111:role/papel-do-portao-lab
+  env-gate-c02-ok-dev-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c02-ok-dev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c02-ok-dev
+      environment: staging
+      env-file: apps/c02-ok-dev/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c02-ok-dev-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c02-ok-dev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c02-ok-dev
+      environment: prod
+      env-file: apps/c02-ok-dev/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c02-ok-dev:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c02-ok-dev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c02-ok-dev
+      project-name: c02-ok-dev
+      environment: dev
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c02-ok-dev-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c02-ok-dev
+      - env-gate-c02-ok-dev-dev
+    concurrency:
+      group: deploy-queue-atual-dev
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c02-ok-dev
+      environment: dev
+      image-tag: ${{ needs.build-c02-ok-dev.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c02-ok-dev.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c02-ok-dev-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c02-ok-dev
+      - deploy-c02-ok-dev-dev
+      - quality-check
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c02-ok-dev
+      source-ecr-uri: ${{ needs.build-c02-ok-dev.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c02-ok-dev.outputs.image-tag }}
+      environment: staging
+  deploy-c02-ok-dev-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c02-ok-dev-staging
+      - env-gate-c02-ok-dev-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c02-ok-dev
+      environment: staging
+      image-tag: ${{ needs.promote-c02-ok-dev-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c02-ok-dev-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c02-ok-dev-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c02-ok-dev-staging
+      - deploy-c02-ok-dev-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c02-ok-dev
+      source-ecr-uri: ${{ needs.promote-c02-ok-dev-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.promote-c02-ok-dev-staging.outputs.image-tag }}
+      environment: prod
+  deploy-c02-ok-dev-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c02-ok-dev-prod
+      - env-gate-c02-ok-dev-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c02-ok-dev
+      environment: prod
+      image-tag: ${{ needs.promote-c02-ok-dev-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c02-ok-dev-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c03-ok-semdev-smoke-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c03-ok-semdev-smoke') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c03-ok-semdev-smoke
+      environment: staging
+      env-file: apps/c03-ok-semdev-smoke/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c03-ok-semdev-smoke-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c03-ok-semdev-smoke') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c03-ok-semdev-smoke
+      environment: prod
+      env-file: apps/c03-ok-semdev-smoke/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c03-ok-semdev-smoke:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs:
+      - setup
+      - quality-check
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c03-ok-semdev-smoke') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c03-ok-semdev-smoke
+      project-name: c03-ok-semdev-smoke
+      environment: staging
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c03-ok-semdev-smoke-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c03-ok-semdev-smoke
+      - env-gate-c03-ok-semdev-smoke-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c03-ok-semdev-smoke
+      environment: staging
+      image-tag: ${{ needs.build-c03-ok-semdev-smoke.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c03-ok-semdev-smoke.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  smoke-c03-ok-semdev-smoke-staging:
+    permissions:
+      contents: read
+    needs: deploy-c03-ok-semdev-smoke-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-smoke.yml@lab-matriz-v1
+    with:
+      base-url: https://exemplo.invalid
+      playwright-project: c03-ok-semdev-smoke
+      runner-label: ${{ vars.RUNNER_E2E || 'ubuntu-latest' }}
+      node-version: "26"
+  promote-c03-ok-semdev-smoke-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c03-ok-semdev-smoke
+      - deploy-c03-ok-semdev-smoke-staging
+      - smoke-c03-ok-semdev-smoke-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c03-ok-semdev-smoke
+      source-ecr-uri: ${{ needs.build-c03-ok-semdev-smoke.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c03-ok-semdev-smoke.outputs.image-tag }}
+      environment: prod
+    if: ${{ needs.smoke-c03-ok-semdev-smoke-staging.outputs.tested == 'true' }}
+  deploy-c03-ok-semdev-smoke-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c03-ok-semdev-smoke-prod
+      - env-gate-c03-ok-semdev-smoke-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c03-ok-semdev-smoke
+      environment: prod
+      image-tag: ${{ needs.promote-c03-ok-semdev-smoke-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c03-ok-semdev-smoke-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c04-ok-semdev-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c04-ok-semdev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c04-ok-semdev
+      environment: staging
+      env-file: apps/c04-ok-semdev/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c04-ok-semdev-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c04-ok-semdev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c04-ok-semdev
+      environment: prod
+      env-file: apps/c04-ok-semdev/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c04-ok-semdev:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs:
+      - setup
+      - quality-check
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c04-ok-semdev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c04-ok-semdev
+      project-name: c04-ok-semdev
+      environment: staging
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c04-ok-semdev-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c04-ok-semdev
+      - env-gate-c04-ok-semdev-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c04-ok-semdev
+      environment: staging
+      image-tag: ${{ needs.build-c04-ok-semdev.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c04-ok-semdev.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c04-ok-semdev-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c04-ok-semdev
+      - deploy-c04-ok-semdev-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c04-ok-semdev
+      source-ecr-uri: ${{ needs.build-c04-ok-semdev.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c04-ok-semdev.outputs.image-tag }}
+      environment: prod
+  deploy-c04-ok-semdev-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c04-ok-semdev-prod
+      - env-gate-c04-ok-semdev-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c04-ok-semdev
+      environment: prod
+      image-tag: ${{ needs.promote-c04-ok-semdev-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c04-ok-semdev-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c05-falha-build-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c05-falha-build') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c05-falha-build
+      environment: dev
+      env-file: apps/c05-falha-build/.env.example
+      role-to-assume: arn:aws:iam::111111111111:role/papel-do-portao-lab
+  env-gate-c05-falha-build-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c05-falha-build') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c05-falha-build
+      environment: staging
+      env-file: apps/c05-falha-build/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c05-falha-build-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c05-falha-build') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c05-falha-build
+      environment: prod
+      env-file: apps/c05-falha-build/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c05-falha-build:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c05-falha-build') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c05-falha-build
+      project-name: c05-falha-build
+      environment: dev
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c05-falha-build-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c05-falha-build
+      - env-gate-c05-falha-build-dev
+    concurrency:
+      group: deploy-queue-atual-dev
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c05-falha-build
+      environment: dev
+      image-tag: ${{ needs.build-c05-falha-build.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c05-falha-build.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c05-falha-build-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c05-falha-build
+      - deploy-c05-falha-build-dev
+      - quality-check
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c05-falha-build
+      source-ecr-uri: ${{ needs.build-c05-falha-build.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c05-falha-build.outputs.image-tag }}
+      environment: staging
+  deploy-c05-falha-build-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c05-falha-build-staging
+      - env-gate-c05-falha-build-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c05-falha-build
+      environment: staging
+      image-tag: ${{ needs.promote-c05-falha-build-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c05-falha-build-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  smoke-c05-falha-build-staging:
+    permissions:
+      contents: read
+    needs: deploy-c05-falha-build-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-smoke.yml@lab-matriz-v1
+    with:
+      base-url: https://exemplo.invalid
+      playwright-project: c05-falha-build
+      runner-label: ${{ vars.RUNNER_E2E || 'ubuntu-latest' }}
+      node-version: "26"
+  promote-c05-falha-build-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c05-falha-build-staging
+      - deploy-c05-falha-build-staging
+      - smoke-c05-falha-build-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c05-falha-build
+      source-ecr-uri: ${{ needs.promote-c05-falha-build-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.promote-c05-falha-build-staging.outputs.image-tag }}
+      environment: prod
+    if: ${{ needs.smoke-c05-falha-build-staging.outputs.tested == 'true' }}
+  deploy-c05-falha-build-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c05-falha-build-prod
+      - env-gate-c05-falha-build-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c05-falha-build
+      environment: prod
+      image-tag: ${{ needs.promote-c05-falha-build-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c05-falha-build-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c06-falha-env-gate-dev-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c06-falha-env-gate-dev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c06-falha-env-gate-dev
+      environment: dev
+      env-file: apps/c06-falha-env-gate-dev/.env.example
+      role-to-assume: arn:aws:iam::111111111111:role/papel-do-portao-lab
+  env-gate-c06-falha-env-gate-dev-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c06-falha-env-gate-dev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c06-falha-env-gate-dev
+      environment: staging
+      env-file: apps/c06-falha-env-gate-dev/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c06-falha-env-gate-dev-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c06-falha-env-gate-dev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c06-falha-env-gate-dev
+      environment: prod
+      env-file: apps/c06-falha-env-gate-dev/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c06-falha-env-gate-dev:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c06-falha-env-gate-dev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c06-falha-env-gate-dev
+      project-name: c06-falha-env-gate-dev
+      environment: dev
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c06-falha-env-gate-dev-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c06-falha-env-gate-dev
+      - env-gate-c06-falha-env-gate-dev-dev
+    concurrency:
+      group: deploy-queue-atual-dev
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c06-falha-env-gate-dev
+      environment: dev
+      image-tag: ${{ needs.build-c06-falha-env-gate-dev.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c06-falha-env-gate-dev.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c06-falha-env-gate-dev-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c06-falha-env-gate-dev
+      - deploy-c06-falha-env-gate-dev-dev
+      - quality-check
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c06-falha-env-gate-dev
+      source-ecr-uri: ${{ needs.build-c06-falha-env-gate-dev.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c06-falha-env-gate-dev.outputs.image-tag }}
+      environment: staging
+  deploy-c06-falha-env-gate-dev-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c06-falha-env-gate-dev-staging
+      - env-gate-c06-falha-env-gate-dev-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c06-falha-env-gate-dev
+      environment: staging
+      image-tag: ${{ needs.promote-c06-falha-env-gate-dev-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c06-falha-env-gate-dev-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  smoke-c06-falha-env-gate-dev-staging:
+    permissions:
+      contents: read
+    needs: deploy-c06-falha-env-gate-dev-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-smoke.yml@lab-matriz-v1
+    with:
+      base-url: https://exemplo.invalid
+      playwright-project: c06-falha-env-gate-dev
+      runner-label: ${{ vars.RUNNER_E2E || 'ubuntu-latest' }}
+      node-version: "26"
+  promote-c06-falha-env-gate-dev-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c06-falha-env-gate-dev-staging
+      - deploy-c06-falha-env-gate-dev-staging
+      - smoke-c06-falha-env-gate-dev-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c06-falha-env-gate-dev
+      source-ecr-uri: ${{ needs.promote-c06-falha-env-gate-dev-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.promote-c06-falha-env-gate-dev-staging.outputs.image-tag }}
+      environment: prod
+    if: ${{ needs.smoke-c06-falha-env-gate-dev-staging.outputs.tested == 'true' }}
+  deploy-c06-falha-env-gate-dev-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c06-falha-env-gate-dev-prod
+      - env-gate-c06-falha-env-gate-dev-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c06-falha-env-gate-dev
+      environment: prod
+      image-tag: ${{ needs.promote-c06-falha-env-gate-dev-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c06-falha-env-gate-dev-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c07-falha-deploy-dev-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c07-falha-deploy-dev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c07-falha-deploy-dev
+      environment: dev
+      env-file: apps/c07-falha-deploy-dev/.env.example
+      role-to-assume: arn:aws:iam::111111111111:role/papel-do-portao-lab
+  env-gate-c07-falha-deploy-dev-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c07-falha-deploy-dev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c07-falha-deploy-dev
+      environment: staging
+      env-file: apps/c07-falha-deploy-dev/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c07-falha-deploy-dev-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c07-falha-deploy-dev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c07-falha-deploy-dev
+      environment: prod
+      env-file: apps/c07-falha-deploy-dev/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c07-falha-deploy-dev:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c07-falha-deploy-dev') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c07-falha-deploy-dev
+      project-name: c07-falha-deploy-dev
+      environment: dev
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c07-falha-deploy-dev-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c07-falha-deploy-dev
+      - env-gate-c07-falha-deploy-dev-dev
+    concurrency:
+      group: deploy-queue-atual-dev
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c07-falha-deploy-dev
+      environment: dev
+      image-tag: ${{ needs.build-c07-falha-deploy-dev.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c07-falha-deploy-dev.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c07-falha-deploy-dev-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c07-falha-deploy-dev
+      - deploy-c07-falha-deploy-dev-dev
+      - quality-check
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c07-falha-deploy-dev
+      source-ecr-uri: ${{ needs.build-c07-falha-deploy-dev.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c07-falha-deploy-dev.outputs.image-tag }}
+      environment: staging
+  deploy-c07-falha-deploy-dev-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c07-falha-deploy-dev-staging
+      - env-gate-c07-falha-deploy-dev-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c07-falha-deploy-dev
+      environment: staging
+      image-tag: ${{ needs.promote-c07-falha-deploy-dev-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c07-falha-deploy-dev-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  smoke-c07-falha-deploy-dev-staging:
+    permissions:
+      contents: read
+    needs: deploy-c07-falha-deploy-dev-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-smoke.yml@lab-matriz-v1
+    with:
+      base-url: https://exemplo.invalid
+      playwright-project: c07-falha-deploy-dev
+      runner-label: ${{ vars.RUNNER_E2E || 'ubuntu-latest' }}
+      node-version: "26"
+  promote-c07-falha-deploy-dev-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c07-falha-deploy-dev-staging
+      - deploy-c07-falha-deploy-dev-staging
+      - smoke-c07-falha-deploy-dev-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c07-falha-deploy-dev
+      source-ecr-uri: ${{ needs.promote-c07-falha-deploy-dev-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.promote-c07-falha-deploy-dev-staging.outputs.image-tag }}
+      environment: prod
+    if: ${{ needs.smoke-c07-falha-deploy-dev-staging.outputs.tested == 'true' }}
+  deploy-c07-falha-deploy-dev-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c07-falha-deploy-dev-prod
+      - env-gate-c07-falha-deploy-dev-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c07-falha-deploy-dev
+      environment: prod
+      image-tag: ${{ needs.promote-c07-falha-deploy-dev-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c07-falha-deploy-dev-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c08-falha-promote-staging-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c08-falha-promote-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c08-falha-promote-staging
+      environment: dev
+      env-file: apps/c08-falha-promote-staging/.env.example
+      role-to-assume: arn:aws:iam::111111111111:role/papel-do-portao-lab
+  env-gate-c08-falha-promote-staging-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c08-falha-promote-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c08-falha-promote-staging
+      environment: staging
+      env-file: apps/c08-falha-promote-staging/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c08-falha-promote-staging-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c08-falha-promote-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c08-falha-promote-staging
+      environment: prod
+      env-file: apps/c08-falha-promote-staging/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c08-falha-promote-staging:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c08-falha-promote-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c08-falha-promote-staging
+      project-name: c08-falha-promote-staging
+      environment: dev
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c08-falha-promote-staging-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c08-falha-promote-staging
+      - env-gate-c08-falha-promote-staging-dev
+    concurrency:
+      group: deploy-queue-atual-dev
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c08-falha-promote-staging
+      environment: dev
+      image-tag: ${{ needs.build-c08-falha-promote-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c08-falha-promote-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c08-falha-promote-staging-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c08-falha-promote-staging
+      - deploy-c08-falha-promote-staging-dev
+      - quality-check
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c08-falha-promote-staging
+      source-ecr-uri: ${{ needs.build-c08-falha-promote-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c08-falha-promote-staging.outputs.image-tag }}
+      environment: staging
+  deploy-c08-falha-promote-staging-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c08-falha-promote-staging-staging
+      - env-gate-c08-falha-promote-staging-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c08-falha-promote-staging
+      environment: staging
+      image-tag: ${{ needs.promote-c08-falha-promote-staging-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c08-falha-promote-staging-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c08-falha-promote-staging-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c08-falha-promote-staging-staging
+      - deploy-c08-falha-promote-staging-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c08-falha-promote-staging
+      source-ecr-uri: ${{ needs.promote-c08-falha-promote-staging-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.promote-c08-falha-promote-staging-staging.outputs.image-tag }}
+      environment: prod
+  deploy-c08-falha-promote-staging-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c08-falha-promote-staging-prod
+      - env-gate-c08-falha-promote-staging-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c08-falha-promote-staging
+      environment: prod
+      image-tag: ${{ needs.promote-c08-falha-promote-staging-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c08-falha-promote-staging-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c09-falha-env-gate-staging-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c09-falha-env-gate-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c09-falha-env-gate-staging
+      environment: dev
+      env-file: apps/c09-falha-env-gate-staging/.env.example
+      role-to-assume: arn:aws:iam::111111111111:role/papel-do-portao-lab
+  env-gate-c09-falha-env-gate-staging-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c09-falha-env-gate-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c09-falha-env-gate-staging
+      environment: staging
+      env-file: apps/c09-falha-env-gate-staging/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c09-falha-env-gate-staging-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c09-falha-env-gate-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c09-falha-env-gate-staging
+      environment: prod
+      env-file: apps/c09-falha-env-gate-staging/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c09-falha-env-gate-staging:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c09-falha-env-gate-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c09-falha-env-gate-staging
+      project-name: c09-falha-env-gate-staging
+      environment: dev
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c09-falha-env-gate-staging-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c09-falha-env-gate-staging
+      - env-gate-c09-falha-env-gate-staging-dev
+    concurrency:
+      group: deploy-queue-atual-dev
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c09-falha-env-gate-staging
+      environment: dev
+      image-tag: ${{ needs.build-c09-falha-env-gate-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c09-falha-env-gate-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c09-falha-env-gate-staging-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c09-falha-env-gate-staging
+      - deploy-c09-falha-env-gate-staging-dev
+      - quality-check
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c09-falha-env-gate-staging
+      source-ecr-uri: ${{ needs.build-c09-falha-env-gate-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c09-falha-env-gate-staging.outputs.image-tag }}
+      environment: staging
+  deploy-c09-falha-env-gate-staging-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c09-falha-env-gate-staging-staging
+      - env-gate-c09-falha-env-gate-staging-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c09-falha-env-gate-staging
+      environment: staging
+      image-tag: ${{ needs.promote-c09-falha-env-gate-staging-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c09-falha-env-gate-staging-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  smoke-c09-falha-env-gate-staging-staging:
+    permissions:
+      contents: read
+    needs: deploy-c09-falha-env-gate-staging-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-smoke.yml@lab-matriz-v1
+    with:
+      base-url: https://exemplo.invalid
+      playwright-project: c09-falha-env-gate-staging
+      runner-label: ${{ vars.RUNNER_E2E || 'ubuntu-latest' }}
+      node-version: "26"
+  promote-c09-falha-env-gate-staging-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c09-falha-env-gate-staging-staging
+      - deploy-c09-falha-env-gate-staging-staging
+      - smoke-c09-falha-env-gate-staging-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c09-falha-env-gate-staging
+      source-ecr-uri: ${{ needs.promote-c09-falha-env-gate-staging-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.promote-c09-falha-env-gate-staging-staging.outputs.image-tag }}
+      environment: prod
+    if: ${{ needs.smoke-c09-falha-env-gate-staging-staging.outputs.tested == 'true' }}
+  deploy-c09-falha-env-gate-staging-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c09-falha-env-gate-staging-prod
+      - env-gate-c09-falha-env-gate-staging-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c09-falha-env-gate-staging
+      environment: prod
+      image-tag: ${{ needs.promote-c09-falha-env-gate-staging-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c09-falha-env-gate-staging-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c10-falha-env-gate-staging-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c10-falha-env-gate-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c10-falha-env-gate-staging
+      environment: staging
+      env-file: apps/c10-falha-env-gate-staging/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c10-falha-env-gate-staging-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c10-falha-env-gate-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c10-falha-env-gate-staging
+      environment: prod
+      env-file: apps/c10-falha-env-gate-staging/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c10-falha-env-gate-staging:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs:
+      - setup
+      - quality-check
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c10-falha-env-gate-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c10-falha-env-gate-staging
+      project-name: c10-falha-env-gate-staging
+      environment: staging
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c10-falha-env-gate-staging-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c10-falha-env-gate-staging
+      - env-gate-c10-falha-env-gate-staging-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c10-falha-env-gate-staging
+      environment: staging
+      image-tag: ${{ needs.build-c10-falha-env-gate-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c10-falha-env-gate-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c10-falha-env-gate-staging-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c10-falha-env-gate-staging
+      - deploy-c10-falha-env-gate-staging-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c10-falha-env-gate-staging
+      source-ecr-uri: ${{ needs.build-c10-falha-env-gate-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c10-falha-env-gate-staging.outputs.image-tag }}
+      environment: prod
+  deploy-c10-falha-env-gate-staging-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c10-falha-env-gate-staging-prod
+      - env-gate-c10-falha-env-gate-staging-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c10-falha-env-gate-staging
+      environment: prod
+      image-tag: ${{ needs.promote-c10-falha-env-gate-staging-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c10-falha-env-gate-staging-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c11-falha-build-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c11-falha-build') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c11-falha-build
+      environment: staging
+      env-file: apps/c11-falha-build/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c11-falha-build-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c11-falha-build') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c11-falha-build
+      environment: prod
+      env-file: apps/c11-falha-build/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c11-falha-build:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs:
+      - setup
+      - quality-check
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c11-falha-build') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c11-falha-build
+      project-name: c11-falha-build
+      environment: staging
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c11-falha-build-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c11-falha-build
+      - env-gate-c11-falha-build-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c11-falha-build
+      environment: staging
+      image-tag: ${{ needs.build-c11-falha-build.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c11-falha-build.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  smoke-c11-falha-build-staging:
+    permissions:
+      contents: read
+    needs: deploy-c11-falha-build-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-smoke.yml@lab-matriz-v1
+    with:
+      base-url: https://exemplo.invalid
+      playwright-project: c11-falha-build
+      runner-label: ${{ vars.RUNNER_E2E || 'ubuntu-latest' }}
+      node-version: "26"
+  promote-c11-falha-build-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c11-falha-build
+      - deploy-c11-falha-build-staging
+      - smoke-c11-falha-build-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c11-falha-build
+      source-ecr-uri: ${{ needs.build-c11-falha-build.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c11-falha-build.outputs.image-tag }}
+      environment: prod
+    if: ${{ needs.smoke-c11-falha-build-staging.outputs.tested == 'true' }}
+  deploy-c11-falha-build-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c11-falha-build-prod
+      - env-gate-c11-falha-build-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c11-falha-build
+      environment: prod
+      image-tag: ${{ needs.promote-c11-falha-build-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c11-falha-build-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c12-falha-smoke-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c12-falha-smoke') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c12-falha-smoke
+      environment: dev
+      env-file: apps/c12-falha-smoke/.env.example
+      role-to-assume: arn:aws:iam::111111111111:role/papel-do-portao-lab
+  env-gate-c12-falha-smoke-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c12-falha-smoke') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c12-falha-smoke
+      environment: staging
+      env-file: apps/c12-falha-smoke/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c12-falha-smoke-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c12-falha-smoke') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c12-falha-smoke
+      environment: prod
+      env-file: apps/c12-falha-smoke/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c12-falha-smoke:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c12-falha-smoke') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c12-falha-smoke
+      project-name: c12-falha-smoke
+      environment: dev
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c12-falha-smoke-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c12-falha-smoke
+      - env-gate-c12-falha-smoke-dev
+    concurrency:
+      group: deploy-queue-atual-dev
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c12-falha-smoke
+      environment: dev
+      image-tag: ${{ needs.build-c12-falha-smoke.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c12-falha-smoke.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c12-falha-smoke-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c12-falha-smoke
+      - deploy-c12-falha-smoke-dev
+      - quality-check
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c12-falha-smoke
+      source-ecr-uri: ${{ needs.build-c12-falha-smoke.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c12-falha-smoke.outputs.image-tag }}
+      environment: staging
+  deploy-c12-falha-smoke-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c12-falha-smoke-staging
+      - env-gate-c12-falha-smoke-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c12-falha-smoke
+      environment: staging
+      image-tag: ${{ needs.promote-c12-falha-smoke-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c12-falha-smoke-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  smoke-c12-falha-smoke-staging:
+    permissions:
+      contents: read
+    needs: deploy-c12-falha-smoke-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-smoke.yml@lab-matriz-v1
+    with:
+      base-url: https://exemplo.invalid
+      playwright-project: c12-falha-smoke
+      runner-label: ${{ vars.RUNNER_E2E || 'ubuntu-latest' }}
+      node-version: "26"
+  promote-c12-falha-smoke-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c12-falha-smoke-staging
+      - deploy-c12-falha-smoke-staging
+      - smoke-c12-falha-smoke-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c12-falha-smoke
+      source-ecr-uri: ${{ needs.promote-c12-falha-smoke-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.promote-c12-falha-smoke-staging.outputs.image-tag }}
+      environment: prod
+    if: ${{ needs.smoke-c12-falha-smoke-staging.outputs.tested == 'true' }}
+  deploy-c12-falha-smoke-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c12-falha-smoke-prod
+      - env-gate-c12-falha-smoke-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c12-falha-smoke
+      environment: prod
+      image-tag: ${{ needs.promote-c12-falha-smoke-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c12-falha-smoke-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c13-naotestou-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c13-naotestou') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c13-naotestou
+      environment: staging
+      env-file: apps/c13-naotestou/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c13-naotestou-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c13-naotestou') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c13-naotestou
+      environment: prod
+      env-file: apps/c13-naotestou/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c13-naotestou:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs:
+      - setup
+      - quality-check
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c13-naotestou') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c13-naotestou
+      project-name: c13-naotestou
+      environment: staging
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c13-naotestou-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c13-naotestou
+      - env-gate-c13-naotestou-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c13-naotestou
+      environment: staging
+      image-tag: ${{ needs.build-c13-naotestou.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c13-naotestou.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  smoke-c13-naotestou-staging:
+    permissions:
+      contents: read
+    needs: deploy-c13-naotestou-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-smoke.yml@lab-matriz-v1
+    with:
+      base-url: https://exemplo.invalid
+      playwright-project: c13-naotestou
+      runner-label: ${{ vars.RUNNER_E2E || 'ubuntu-latest' }}
+      node-version: "26"
+  promote-c13-naotestou-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c13-naotestou
+      - deploy-c13-naotestou-staging
+      - smoke-c13-naotestou-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c13-naotestou
+      source-ecr-uri: ${{ needs.build-c13-naotestou.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c13-naotestou.outputs.image-tag }}
+      environment: prod
+    if: ${{ needs.smoke-c13-naotestou-staging.outputs.tested == 'true' }}
+  deploy-c13-naotestou-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c13-naotestou-prod
+      - env-gate-c13-naotestou-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c13-naotestou
+      environment: prod
+      image-tag: ${{ needs.promote-c13-naotestou-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c13-naotestou-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c14-falha-env-gate-prod-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c14-falha-env-gate-prod') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c14-falha-env-gate-prod
+      environment: dev
+      env-file: apps/c14-falha-env-gate-prod/.env.example
+      role-to-assume: arn:aws:iam::111111111111:role/papel-do-portao-lab
+  env-gate-c14-falha-env-gate-prod-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c14-falha-env-gate-prod') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c14-falha-env-gate-prod
+      environment: staging
+      env-file: apps/c14-falha-env-gate-prod/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c14-falha-env-gate-prod-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c14-falha-env-gate-prod') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c14-falha-env-gate-prod
+      environment: prod
+      env-file: apps/c14-falha-env-gate-prod/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c14-falha-env-gate-prod:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c14-falha-env-gate-prod') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c14-falha-env-gate-prod
+      project-name: c14-falha-env-gate-prod
+      environment: dev
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c14-falha-env-gate-prod-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c14-falha-env-gate-prod
+      - env-gate-c14-falha-env-gate-prod-dev
+    concurrency:
+      group: deploy-queue-atual-dev
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c14-falha-env-gate-prod
+      environment: dev
+      image-tag: ${{ needs.build-c14-falha-env-gate-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c14-falha-env-gate-prod.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c14-falha-env-gate-prod-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c14-falha-env-gate-prod
+      - deploy-c14-falha-env-gate-prod-dev
+      - quality-check
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c14-falha-env-gate-prod
+      source-ecr-uri: ${{ needs.build-c14-falha-env-gate-prod.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c14-falha-env-gate-prod.outputs.image-tag }}
+      environment: staging
+  deploy-c14-falha-env-gate-prod-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c14-falha-env-gate-prod-staging
+      - env-gate-c14-falha-env-gate-prod-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c14-falha-env-gate-prod
+      environment: staging
+      image-tag: ${{ needs.promote-c14-falha-env-gate-prod-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c14-falha-env-gate-prod-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  smoke-c14-falha-env-gate-prod-staging:
+    permissions:
+      contents: read
+    needs: deploy-c14-falha-env-gate-prod-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-smoke.yml@lab-matriz-v1
+    with:
+      base-url: https://exemplo.invalid
+      playwright-project: c14-falha-env-gate-prod
+      runner-label: ${{ vars.RUNNER_E2E || 'ubuntu-latest' }}
+      node-version: "26"
+  promote-c14-falha-env-gate-prod-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c14-falha-env-gate-prod-staging
+      - deploy-c14-falha-env-gate-prod-staging
+      - smoke-c14-falha-env-gate-prod-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c14-falha-env-gate-prod
+      source-ecr-uri: ${{ needs.promote-c14-falha-env-gate-prod-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.promote-c14-falha-env-gate-prod-staging.outputs.image-tag }}
+      environment: prod
+    if: ${{ needs.smoke-c14-falha-env-gate-prod-staging.outputs.tested == 'true' }}
+  deploy-c14-falha-env-gate-prod-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c14-falha-env-gate-prod-prod
+      - env-gate-c14-falha-env-gate-prod-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c14-falha-env-gate-prod
+      environment: prod
+      image-tag: ${{ needs.promote-c14-falha-env-gate-prod-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c14-falha-env-gate-prod-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c15-falha-deploy-staging-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c15-falha-deploy-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c15-falha-deploy-staging
+      environment: staging
+      env-file: apps/c15-falha-deploy-staging/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c15-falha-deploy-staging-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c15-falha-deploy-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c15-falha-deploy-staging
+      environment: prod
+      env-file: apps/c15-falha-deploy-staging/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c15-falha-deploy-staging:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs:
+      - setup
+      - quality-check
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c15-falha-deploy-staging') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c15-falha-deploy-staging
+      project-name: c15-falha-deploy-staging
+      environment: staging
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c15-falha-deploy-staging-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c15-falha-deploy-staging
+      - env-gate-c15-falha-deploy-staging-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c15-falha-deploy-staging
+      environment: staging
+      image-tag: ${{ needs.build-c15-falha-deploy-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c15-falha-deploy-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c15-falha-deploy-staging-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c15-falha-deploy-staging
+      - deploy-c15-falha-deploy-staging-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c15-falha-deploy-staging
+      source-ecr-uri: ${{ needs.build-c15-falha-deploy-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c15-falha-deploy-staging.outputs.image-tag }}
+      environment: prod
+  deploy-c15-falha-deploy-staging-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c15-falha-deploy-staging-prod
+      - env-gate-c15-falha-deploy-staging-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c15-falha-deploy-staging
+      environment: prod
+      image-tag: ${{ needs.promote-c15-falha-deploy-staging-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c15-falha-deploy-staging-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c16-falha-promote-prod-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c16-falha-promote-prod') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c16-falha-promote-prod
+      environment: dev
+      env-file: apps/c16-falha-promote-prod/.env.example
+      role-to-assume: arn:aws:iam::111111111111:role/papel-do-portao-lab
+  env-gate-c16-falha-promote-prod-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c16-falha-promote-prod') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c16-falha-promote-prod
+      environment: staging
+      env-file: apps/c16-falha-promote-prod/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c16-falha-promote-prod-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c16-falha-promote-prod') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c16-falha-promote-prod
+      environment: prod
+      env-file: apps/c16-falha-promote-prod/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c16-falha-promote-prod:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c16-falha-promote-prod') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c16-falha-promote-prod
+      project-name: c16-falha-promote-prod
+      environment: dev
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c16-falha-promote-prod-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c16-falha-promote-prod
+      - env-gate-c16-falha-promote-prod-dev
+    concurrency:
+      group: deploy-queue-atual-dev
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c16-falha-promote-prod
+      environment: dev
+      image-tag: ${{ needs.build-c16-falha-promote-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c16-falha-promote-prod.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c16-falha-promote-prod-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c16-falha-promote-prod
+      - deploy-c16-falha-promote-prod-dev
+      - quality-check
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c16-falha-promote-prod
+      source-ecr-uri: ${{ needs.build-c16-falha-promote-prod.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c16-falha-promote-prod.outputs.image-tag }}
+      environment: staging
+  deploy-c16-falha-promote-prod-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c16-falha-promote-prod-staging
+      - env-gate-c16-falha-promote-prod-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c16-falha-promote-prod
+      environment: staging
+      image-tag: ${{ needs.promote-c16-falha-promote-prod-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c16-falha-promote-prod-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c16-falha-promote-prod-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c16-falha-promote-prod-staging
+      - deploy-c16-falha-promote-prod-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c16-falha-promote-prod
+      source-ecr-uri: ${{ needs.promote-c16-falha-promote-prod-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.promote-c16-falha-promote-prod-staging.outputs.image-tag }}
+      environment: prod
+  deploy-c16-falha-promote-prod-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c16-falha-promote-prod-prod
+      - env-gate-c16-falha-promote-prod-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c16-falha-promote-prod
+      environment: prod
+      image-tag: ${{ needs.promote-c16-falha-promote-prod-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c16-falha-promote-prod-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  env-gate-c17-naoafetado-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c17-naoafetado') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c17-naoafetado
+      environment: dev
+      env-file: apps/c17-naoafetado/.env.example
+      role-to-assume: arn:aws:iam::111111111111:role/papel-do-portao-lab
+  env-gate-c17-naoafetado-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c17-naoafetado') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c17-naoafetado
+      environment: staging
+      env-file: apps/c17-naoafetado/.env.example
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-lab
+  env-gate-c17-naoafetado-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c17-naoafetado') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-env-gate.yml@lab-matriz-v1
+    with:
+      project-name: c17-naoafetado
+      environment: prod
+      env-file: apps/c17-naoafetado/.env.example
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-lab
+  build-c17-naoafetado:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    needs: setup
+    if: ${{ contains(fromJson(needs.setup.outputs.affected-apps), 'c17-naoafetado') }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-build-docker.yml@lab-matriz-v1
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: c17-naoafetado
+      project-name: c17-naoafetado
+      environment: dev
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  deploy-c17-naoafetado-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c17-naoafetado
+      - env-gate-c17-naoafetado-dev
+    concurrency:
+      group: deploy-queue-atual-dev
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c17-naoafetado
+      environment: dev
+      image-tag: ${{ needs.build-c17-naoafetado.outputs.image-tag }}
+      ecr-uri: ${{ needs.build-c17-naoafetado.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  promote-c17-naoafetado-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - build-c17-naoafetado
+      - deploy-c17-naoafetado-dev
+      - quality-check
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c17-naoafetado
+      source-ecr-uri: ${{ needs.build-c17-naoafetado.outputs.ecr-uri }}
+      image-tag: ${{ needs.build-c17-naoafetado.outputs.image-tag }}
+      environment: staging
+  deploy-c17-naoafetado-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c17-naoafetado-staging
+      - env-gate-c17-naoafetado-staging
+    concurrency:
+      group: deploy-queue-atual-staging
+      cancel-in-progress: false
+      queue: max
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c17-naoafetado
+      environment: staging
+      image-tag: ${{ needs.promote-c17-naoafetado-staging.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c17-naoafetado-staging.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}
+  smoke-c17-naoafetado-staging:
+    permissions:
+      contents: read
+    needs: deploy-c17-naoafetado-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-smoke.yml@lab-matriz-v1
+    with:
+      base-url: https://exemplo.invalid
+      playwright-project: c17-naoafetado
+      runner-label: ${{ vars.RUNNER_E2E || 'ubuntu-latest' }}
+      node-version: "26"
+  promote-c17-naoafetado-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c17-naoafetado-staging
+      - deploy-c17-naoafetado-staging
+      - smoke-c17-naoafetado-staging
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-promote-image.yml@lab-matriz-v1
+    with:
+      project-name: c17-naoafetado
+      source-ecr-uri: ${{ needs.promote-c17-naoafetado-staging.outputs.ecr-uri }}
+      image-tag: ${{ needs.promote-c17-naoafetado-staging.outputs.image-tag }}
+      environment: prod
+    if: ${{ needs.smoke-c17-naoafetado-staging.outputs.tested == 'true' }}
+  deploy-c17-naoafetado-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs:
+      - promote-c17-naoafetado-prod
+      - env-gate-c17-naoafetado-prod
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-deploy-gitops.yml@lab-matriz-v1
+    with:
+      project-name: c17-naoafetado
+      environment: prod
+      image-tag: ${{ needs.promote-c17-naoafetado-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-c17-naoafetado-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.GITHUB_TOKEN }}

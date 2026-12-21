@@ -1,0 +1,43 @@
+name: novo-rerun
+on:
+  push:
+    branches: [lab/matriz-chamador]
+permissions: {}
+jobs:
+  setup:
+    permissions: { contents: read, packages: read }
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-setup.yml@lab-matriz-v1
+    with: { apps-directory: apps }
+    secrets: { github-token: '${{ secrets.GITHUB_TOKEN }}' }
+  quality-check:
+    permissions: { contents: read, packages: read, id-token: write }
+    needs: setup
+    if: ${{ needs.setup.outputs.affected-apps != '[]' }}
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-nx-quality-check.yml@lab-matriz-v1
+    with: { test-runner: vitest }
+    secrets: { github-token: '${{ secrets.GITHUB_TOKEN }}' }
+  app:
+    name: ${{ matrix.app }}
+    permissions: { contents: read, packages: read, id-token: write }
+    needs: [setup, quality-check]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: r1-falha1-env-gate-staging
+            environments: '["dev", "staging", "prod"]'
+            smoke-base-url: https://exemplo.invalid
+          - app: r2-ok
+            environments: '["dev", "staging", "prod"]'
+    uses: felipesdsredes/lab-merge-bot/.github/workflows/lab-trunk-app.yml@lab-matriz-v1
+    with:
+      affected-apps: ${{ needs.setup.outputs.affected-apps }}
+      app-name: ${{ matrix.app }}
+      project-name: ${{ matrix.app }}
+      env-file: apps/${{ matrix.app }}/.env.example
+      environments: ${{ matrix.environments }}
+      smoke-base-url: ${{ matrix.smoke-base-url }}
+      smoke-project: ${{ matrix.app }}
+    secrets:
+      npm-token: ${{ secrets.GITHUB_TOKEN }}
+      github-token: ${{ secrets.GITHUB_TOKEN }}

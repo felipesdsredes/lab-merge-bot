@@ -1,0 +1,51 @@
+name: deploy-gitops
+on:
+  workflow_call:
+    inputs:
+      project-name: { required: false, type: string }
+      environment: { required: false, type: string }
+      image-tag: { required: false, type: string }
+      ecr-uri: { required: false, type: string }
+      secrets-role-arn: { required: false, type: string }
+      secrets-id: { required: false, type: string }
+      open-pr: { required: false, type: boolean }
+    secrets:
+      github-token: { required: false }
+permissions: {}
+jobs:
+  deploy-gitops:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions: { contents: read, id-token: write }
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Falha combinada pelo nome do caso
+        env:
+          PROJETO: ${{ inputs.project-name }}
+          ETAPA: deploy-${{ inputs.environment }}
+        run: |
+          case "$PROJETO" in
+            *-falha-"$ETAPA") echo "falha combinada em $ETAPA"; exit 1 ;;
+            *-falha1-"$ETAPA") if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then echo "falha só na 1a tentativa"; exit 1; fi ;;
+            *-lento-"$ETAPA") sleep 240 ;;
+          esac
+      - env:
+          PROJETO: ${{ inputs.project-name }}
+          AMB: ${{ inputs.environment }}
+          URI: ${{ inputs.ecr-uri }}
+          IMAGEM: ${{ inputs.image-tag }}
+          PR: ${{ inputs.open-pr }}
+          TOKEN: ${{ secrets.github-token }}
+        run: |
+          echo "uri=$URI imagem=$IMAGEM pr=$PR"
+          [ -n "$TOKEN" ] || { echo "o secret não chegou ao deploy"; exit 1; }
+          [ "$URI" = "reg/$AMB/$PROJETO" ] && [ "$IMAGEM" = "sha-$PROJETO" ] || { echo "imagem trocada"; exit 1; }
+          if [ "$AMB" = prod ]; then [ "$PR" = true ]; else [ "$PR" != true ]; fi
+          sleep 3
+      - name: Claims do OIDC (sem imprimir o token)
+        run: |
+          set -euo pipefail
+          T="$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=lab" | jq -r .value)"
+          echo "::add-mask::$T"
+          P="$(cut -d. -f2 <<<"$T" | tr '_-' '/+')"; while [ $(( ${#P} % 4 )) -ne 0 ]; do P="$P="; done
+          base64 -d <<<"$P" | jq -r '"CLAIM job_workflow_ref=\(.job_workflow_ref) sub=\(.sub)"'

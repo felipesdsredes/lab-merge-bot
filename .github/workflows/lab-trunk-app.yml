@@ -1,0 +1,205 @@
+name: Trunk App (dev, staging e prod de um app)
+
+
+on:
+  workflow_call:
+    inputs:
+      affected-apps:
+        description: 'Array JSON dos apps afetados (saída affected-apps do lab-trunk-nx-setup)'
+        required: true
+        type: string
+      app-name:
+        description: 'Pasta do app em apps/'
+        required: true
+        type: string
+      project-name:
+        description: 'Nome do app no ECR e no GitOps'
+        required: true
+        type: string
+      env-file:
+        description: 'Arquivo que declara as variáveis do app, para o portão de variáveis'
+        required: true
+        type: string
+      environments:
+        description: 'Ambientes do app, em ordem, como array JSON: ["dev","staging","prod"] ou ["staging","prod"]'
+        required: true
+        type: string
+      smoke-base-url:
+        description: 'URL do app em staging. Vazio: o app não tem smoke, e prod não espera por ele'
+        required: false
+        type: string
+        default: ''
+      smoke-project:
+        description: 'Projeto do Playwright do smoke'
+        required: false
+        type: string
+        default: ''
+      node-version:
+        description: 'Versão do Node no smoke'
+        required: false
+        type: string
+        default: '26'
+    secrets:
+      npm-token:
+        description: 'Token que lê os pacotes privados no build'
+        required: true
+      github-token:
+        description: 'Token que grava no GitOps, quando ele não vem do Secrets Manager'
+        required: false
+
+permissions: {}
+
+jobs:
+  env-gate-dev:
+    permissions:
+      contents: read
+      id-token: write
+    if: ${{ contains(fromJSON(inputs.affected-apps), inputs.app-name) && contains(fromJSON(inputs.environments), 'dev') }}
+    uses: ./.github/workflows/lab-trunk-env-gate.yml
+    with:
+      project-name: ${{ inputs.project-name }}
+      environment: dev
+      env-file: ${{ inputs.env-file }}
+      role-to-assume: arn:aws:iam::111111111111:role/papel-do-portao-${{ github.event.repository.name }}
+
+  env-gate-staging:
+    permissions:
+      contents: read
+      id-token: write
+    if: ${{ contains(fromJSON(inputs.affected-apps), inputs.app-name) }}
+    uses: ./.github/workflows/lab-trunk-env-gate.yml
+    with:
+      project-name: ${{ inputs.project-name }}
+      environment: staging
+      env-file: ${{ inputs.env-file }}
+      role-to-assume: arn:aws:iam::222222222222:role/papel-do-portao-${{ github.event.repository.name }}
+
+  env-gate-prod:
+    permissions:
+      contents: read
+      id-token: write
+    if: ${{ contains(fromJSON(inputs.affected-apps), inputs.app-name) }}
+    uses: ./.github/workflows/lab-trunk-env-gate.yml
+    with:
+      project-name: ${{ inputs.project-name }}
+      environment: prod
+      env-file: ${{ inputs.env-file }}
+      role-to-assume: arn:aws:iam::333333333333:role/papel-do-portao-${{ github.event.repository.name }}
+
+  build:
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    if: ${{ contains(fromJSON(inputs.affected-apps), inputs.app-name) }}
+    uses: ./.github/workflows/lab-trunk-nx-build-docker.yml
+    with:
+      runner-label: ${{ vars.RUNNER_BUILD || 'ubuntu-latest' }}
+      app-name: ${{ inputs.app-name }}
+      project-name: ${{ inputs.project-name }}
+      environment: ${{ fromJSON(inputs.environments)[0] }}
+      apps-directory: apps
+    secrets:
+      github-token: ${{ secrets.npm-token }}
+
+  deploy-dev:
+    permissions:
+      contents: read
+      id-token: write
+    needs: [build, env-gate-dev]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.env-gate-dev.result == 'success' }}
+    concurrency:
+      group: deploy-queue-dev
+      cancel-in-progress: false
+      queue: max
+    uses: ./.github/workflows/lab-trunk-deploy-gitops.yml
+    with:
+      project-name: ${{ inputs.project-name }}
+      environment: dev
+      image-tag: ${{ needs.build.outputs.image-tag }}
+      ecr-uri: ${{ needs.build.outputs.ecr-uri }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.github-token }}
+
+  promote-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: [build, deploy-dev]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.deploy-dev.result == 'success' }}
+    uses: ./.github/workflows/lab-trunk-promote-image.yml
+    with:
+      project-name: ${{ inputs.project-name }}
+      source-ecr-uri: ${{ needs.build.outputs.ecr-uri }}
+      image-tag: ${{ needs.build.outputs.image-tag }}
+      environment: staging
+
+  deploy-staging:
+    permissions:
+      contents: read
+      id-token: write
+    needs: [build, promote-staging, env-gate-staging]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' && needs.env-gate-staging.result == 'success'
+      && (needs.promote-staging.result == 'success' || !contains(fromJSON(inputs.environments), 'dev')) }}
+    concurrency:
+      group: deploy-queue-staging
+      cancel-in-progress: false
+      queue: max
+    uses: ./.github/workflows/lab-trunk-deploy-gitops.yml
+    with:
+      project-name: ${{ inputs.project-name }}
+      environment: staging
+      image-tag: ${{ needs.build.outputs.image-tag }}
+      ecr-uri: ${{ case(contains(fromJSON(inputs.environments), 'dev'), needs.promote-staging.outputs.ecr-uri, needs.build.outputs.ecr-uri) }}
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.github-token }}
+
+  smoke-staging:
+    permissions:
+      contents: read
+    needs: deploy-staging
+    if: ${{ !cancelled() && needs.deploy-staging.result == 'success' && inputs.smoke-base-url != '' }}
+    uses: ./.github/workflows/lab-trunk-smoke.yml
+    with:
+      base-url: ${{ inputs.smoke-base-url }}
+      playwright-project: ${{ inputs.smoke-project }}
+      runner-label: ${{ vars.RUNNER_E2E || 'ubuntu-latest' }}
+      node-version: ${{ inputs.node-version }}
+
+  promote-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: [build, promote-staging, deploy-staging, smoke-staging]
+    if: >-
+      ${{ !cancelled() && needs.deploy-staging.result == 'success'
+      && (inputs.smoke-base-url == '' || needs.smoke-staging.outputs.tested == 'true') }}
+    uses: ./.github/workflows/lab-trunk-promote-image.yml
+    with:
+      project-name: ${{ inputs.project-name }}
+      source-ecr-uri: ${{ case(contains(fromJSON(inputs.environments), 'dev'), needs.promote-staging.outputs.ecr-uri, needs.build.outputs.ecr-uri) }}
+      image-tag: ${{ needs.build.outputs.image-tag }}
+      environment: prod
+
+  deploy-prod:
+    permissions:
+      contents: read
+      id-token: write
+    needs: [promote-prod, env-gate-prod]
+    if: ${{ !cancelled() && needs.promote-prod.result == 'success' && needs.env-gate-prod.result == 'success' }}
+    uses: ./.github/workflows/lab-trunk-deploy-gitops.yml
+    with:
+      project-name: ${{ inputs.project-name }}
+      environment: prod
+      image-tag: ${{ needs.promote-prod.outputs.image-tag }}
+      ecr-uri: ${{ needs.promote-prod.outputs.ecr-uri }}
+      open-pr: true
+      secrets-role-arn: ${{ vars.PIPELINE_GITHUB_TOKEN_ROLE_ARN }}
+      secrets-id: ${{ vars.PIPELINE_GITHUB_TOKEN_SECRET_ID }}
+    secrets:
+      github-token: ${{ secrets.github-token }}

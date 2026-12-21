@@ -1,0 +1,19 @@
+name: nx-release
+on:
+  workflow_call:
+    inputs:
+      apps: { required: false, type: string }
+      node-version: { required: false, type: string }
+      apps-directory: { required: false, type: string }
+      secrets-role-arn: { required: false, type: string }
+      secrets-id: { required: false, type: string }
+    secrets:
+      github-token: { required: false }
+      npm-token: { required: false }
+permissions: {}
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - run: echo release

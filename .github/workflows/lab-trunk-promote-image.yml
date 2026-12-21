@@ -1,0 +1,41 @@
+name: promote-image
+on:
+  workflow_call:
+    inputs:
+      project-name: { required: false, type: string }
+      source-ecr-uri: { required: false, type: string }
+      image-tag: { required: false, type: string }
+      environment: { required: false, type: string }
+    outputs:
+      image-tag: { value: '${{ jobs.promote.outputs.t }}' }
+      ecr-uri: { value: '${{ jobs.promote.outputs.e }}' }
+permissions: {}
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions: { contents: read, id-token: write }
+    environment: ${{ inputs.environment }}
+    outputs: { t: '${{ inputs.image-tag }}', e: '${{ steps.s.outputs.e }}' }
+    steps:
+      - name: Falha combinada pelo nome do caso
+        env:
+          PROJETO: ${{ inputs.project-name }}
+          ETAPA: promote-${{ inputs.environment }}
+        run: |
+          case "$PROJETO" in
+            *-falha-"$ETAPA") echo "falha combinada em $ETAPA"; exit 1 ;;
+            *-falha1-"$ETAPA") if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then echo "falha só na 1a tentativa"; exit 1; fi ;;
+            *-lento-"$ETAPA") sleep 240 ;;
+          esac
+      - id: s
+        env:
+          PROJETO: ${{ inputs.project-name }}
+          AMB: ${{ inputs.environment }}
+          ORIGEM: ${{ inputs.source-ecr-uri }}
+          IMAGEM: ${{ inputs.image-tag }}
+        run: |
+          if [ "$AMB" = staging ]; then DE=dev; else DE=staging; fi
+          echo "origem=$ORIGEM imagem=$IMAGEM"
+          [ "$ORIGEM" = "reg/$DE/$PROJETO" ] && [ "$IMAGEM" = "sha-$PROJETO" ] || { echo "imagem trocada"; exit 1; }
+          echo "e=reg/$AMB/$PROJETO" >> "$GITHUB_OUTPUT"

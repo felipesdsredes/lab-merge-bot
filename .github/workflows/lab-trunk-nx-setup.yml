@@ -1,0 +1,23 @@
+name: nx-setup
+on:
+  workflow_call:
+    inputs:
+      node-version: { required: false, type: string }
+      apps-directory: { required: false, type: string }
+    outputs:
+      affected-apps: { value: '${{ jobs.setup.outputs.a }}' }
+      nx-base: { value: '${{ jobs.setup.outputs.b }}' }
+    secrets:
+      github-token: { required: false }
+permissions: {}
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs: { a: '${{ steps.s.outputs.a }}', b: abc }
+    steps:
+      - id: s
+        env:
+          MODO: ${{ inputs.apps-directory }}
+        run: |
+          if [ "$MODO" = vazio ]; then echo 'a=[]' >> "$GITHUB_OUTPUT"; else echo 'a=["c01-ok-dev-smoke", "c02-ok-dev", "c03-ok-semdev-smoke", "c04-ok-semdev", "c05-falha-build", "c06-falha-env-gate-dev", "c07-falha-deploy-dev", "c08-falha-promote-staging", "c09-falha-env-gate-staging", "c10-falha-env-gate-staging", "c11-falha-build", "c12-falha-smoke", "c13-naotestou", "c14-falha-env-gate-prod", "c15-falha-deploy-staging", "c16-falha-promote-prod", "r1-falha1-env-gate-staging", "r2-ok", "x1-lento-deploy-dev", "f1-falha-build", "f2-lento-build", "i1-ok-semdev-smoke"]' >> "$GITHUB_OUTPUT"; fi

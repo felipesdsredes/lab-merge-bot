@@ -1,0 +1,24 @@
+name: nx-quality-check
+on:
+  workflow_call:
+    inputs:
+      runner-label: { required: false, type: string }
+      node-version: { required: false, type: string }
+      test-runner: { required: false, type: string }
+      security-warn: { required: false, type: string }
+      nx-base: { required: false, type: string }
+      affected-apps: { required: false, type: string }
+      secrets-role-arn: { required: false, type: string }
+      secrets-id: { required: false, type: string }
+    secrets:
+      github-token: { required: false }
+      sonar-token: { required: false }
+permissions: {}
+jobs:
+  quality-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - env:
+          MODO: ${{ inputs.test-runner }}
+        run: '[ "$MODO" != falha ]'

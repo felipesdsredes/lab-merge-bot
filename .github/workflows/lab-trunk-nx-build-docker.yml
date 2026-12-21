@@ -1,0 +1,41 @@
+name: nx-build-docker
+on:
+  workflow_call:
+    inputs:
+      runner-label: { required: false, type: string }
+      app-name: { required: false, type: string }
+      project-name: { required: false, type: string }
+      environment: { required: false, type: string }
+      apps-directory: { required: false, type: string }
+    outputs:
+      image-tag: { value: '${{ jobs.build-docker.outputs.t }}' }
+      ecr-uri: { value: '${{ jobs.build-docker.outputs.e }}' }
+    secrets:
+      github-token: { required: false }
+permissions: {}
+jobs:
+  build-docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions: { contents: read, packages: read, id-token: write }
+    environment: ${{ inputs.environment }}
+    outputs: { t: '${{ steps.s.outputs.t }}', e: '${{ steps.s.outputs.e }}' }
+    steps:
+      - name: Falha combinada pelo nome do caso
+        env:
+          PROJETO: ${{ inputs.project-name }}
+          ETAPA: build
+        run: |
+          case "$PROJETO" in
+            *-falha-"$ETAPA") echo "falha combinada em $ETAPA"; exit 1 ;;
+            *-falha1-"$ETAPA") if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then echo "falha só na 1a tentativa"; exit 1; fi ;;
+            *-lento-"$ETAPA") sleep 240 ;;
+          esac
+      - id: s
+        env:
+          PROJETO: ${{ inputs.project-name }}
+          AMB: ${{ inputs.environment }}
+          TOKEN: ${{ secrets.github-token }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "o secret não chegou ao build"; exit 1; }
+          echo "t=sha-$PROJETO" >> "$GITHUB_OUTPUT"; echo "e=reg/$AMB/$PROJETO" >> "$GITHUB_OUTPUT"

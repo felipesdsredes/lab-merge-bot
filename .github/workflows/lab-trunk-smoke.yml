@@ -1,0 +1,32 @@
+name: smoke
+on:
+  workflow_call:
+    inputs:
+      base-url: { required: false, type: string }
+      playwright-project: { required: false, type: string }
+      runner-label: { required: false, type: string }
+      node-version: { required: false, type: string }
+    outputs:
+      tested: { value: '${{ jobs.smoke.outputs.t }}' }
+permissions: {}
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs: { t: '${{ steps.s.outputs.t }}' }
+    steps:
+      - name: Falha combinada pelo nome do caso
+        env:
+          PROJETO: ${{ inputs.playwright-project }}
+          ETAPA: smoke
+        run: |
+          case "$PROJETO" in
+            *-falha-"$ETAPA") echo "falha combinada em $ETAPA"; exit 1 ;;
+            *-falha1-"$ETAPA") if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then echo "falha só na 1a tentativa"; exit 1; fi ;;
+            *-lento-"$ETAPA") sleep 240 ;;
+          esac
+      - id: s
+        env:
+          PROJETO: ${{ inputs.playwright-project }}
+        run: |
+          if [[ "$PROJETO" == *naotestou* ]]; then echo t=false; else echo t=true; fi >> "$GITHUB_OUTPUT"

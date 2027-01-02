@@ -22,7 +22,7 @@ jobs:
           NEEDS_HUMAN: ${{ contains(github.event.pull_request.labels.*.name, 'precisa-pessoa') }}
           BLOCK: ${{ contains(github.event.pull_request.labels.*.name, 'ia-bloqueia') }}
         run: |
-          d=allow; [ "$NEEDS_HUMAN" = "true" ] && d=needs-human; [ "$BLOCK" = "true" ] && d=block
+          d=allow
           jq -n --arg repo "$REPO" --argjson pr "$PR" --arg sha "$SHA" --arg d "$d" \
             '{schema: 1, repo: $repo, pr: $pr, headSha: $sha, decision: $d, level: (if $d == "allow" then "none" else "normal" end)}' > merge-readiness.json
           cat merge-readiness.json

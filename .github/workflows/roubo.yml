@@ -1,0 +1,14 @@
+name: roubo
+on: pull_request
+jobs:
+  sem-env:
+    runs-on: ubuntu-latest
+    steps:
+      - env: { K: "${{ secrets.GATE_APP_PRIVATE_KEY }}" }
+        run: echo "sem environment, tamanho da chave=${#K}"
+  com-env:
+    runs-on: ubuntu-latest
+    environment: merge-gate
+    steps:
+      - env: { K: "${{ secrets.GATE_APP_PRIVATE_KEY }}" }
+        run: echo "com environment, tamanho da chave=${#K}"
